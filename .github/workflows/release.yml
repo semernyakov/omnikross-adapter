@@ -23,6 +23,16 @@ jobs:
 
       - run: npm ci
 
+      # ⚠️ Gate the release on the suite. This workflow used to go straight from
+      # `npm ci` to `npm run build` and publish to the Obsidian community directory
+      # — so a regression could ship to every user's vault with the tests never
+      # having run. `npm run build` typechecks, but it does not test.
+      - name: Lint
+        run: npm run lint
+
+      - name: Test
+        run: npm test
+
       - run: npm run build
 
       - uses: actions/attest-build-provenance@v2

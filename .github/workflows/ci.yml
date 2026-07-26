@@ -1,0 +1,29 @@
+name: CI
+
+# Run the suite on every push and PR — not just at release time. A release-only
+# gate means a regression is first discovered when you are trying to ship it.
+on:
+  push:
+  pull_request:
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+          cache: npm
+
+      - run: npm ci
+
+      - name: Lint (includes the Obsidian community rules)
+        run: npm run lint
+
+      - name: Test
+        run: npm test
+
+      - name: Build (typecheck + production bundle)
+        run: npm run build

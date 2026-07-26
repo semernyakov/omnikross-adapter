@@ -58,6 +58,29 @@ function assertOk(status: number, json: unknown, context: string): void {
 	}
 }
 
+/**
+ * Render a 429 as a friendly, actionable message instead of surfacing the raw
+ * server string ("Rate limit exceeded. Try again in 2400 seconds."). Reads the
+ * Retry-After header and rounds UP to whole minutes; falls back to "later" when
+ * the header is missing/unparseable. `label` names the bucket ("Publishing",
+ * "Settings") so the sentence reads naturally. No-op for any non-429 status —
+ * callers still run their normal assertOk afterward.
+ */
+function assertNotRateLimited(
+	status: number,
+	responseHeaders: Record<string, string>,
+	label: string
+): void {
+	if (status !== 429) return;
+	const retryAfter = parseInt(responseHeaders["retry-after"] ?? responseHeaders["Retry-After"] ?? "", 10);
+	const minutes = Number.isFinite(retryAfter) ? Math.max(1, Math.ceil(retryAfter / 60)) : null;
+	throw new Error(
+		minutes
+			? `${label} rate limit reached — try again in about ${minutes} minute${minutes === 1 ? "" : "s"}.`
+			: `${label} rate limit reached — try again later.`
+	);
+}
+
 export async function publishNote(
 	apiKey: string,
 	markdown: string,
@@ -88,7 +111,7 @@ export async function publishNote(
 		body.settings = settings;
 	}
 
-	const { status, json } = await apiRequest({
+	const { status, json, headers: responseHeaders } = await apiRequest({
 		url: `${BASE_URL}/cli/publish`,
 		method: "POST",
 		contentType: "application/json",
@@ -96,6 +119,7 @@ export async function publishNote(
 		headers: headers(apiKey),
 	});
 
+	assertNotRateLimited(status, responseHeaders, "Publishing");
 	assertOk(status, json, "Publish");
 	return json as PublishResponse;
 }
@@ -220,15 +244,7 @@ export async function updatePageSettings(
 
 	// The PATCH spends from an hourly settings rate bucket (10/hour on the free
 	// tier), so render a 429 as what it is instead of a generic failure.
-	if (status === 429) {
-		const retryAfter = parseInt(responseHeaders["retry-after"] ?? responseHeaders["Retry-After"] ?? "", 10);
-		const minutes = Number.isFinite(retryAfter) ? Math.max(1, Math.ceil(retryAfter / 60)) : null;
-		throw new Error(
-			minutes
-				? `Settings rate limit reached — try again in about ${minutes} minute${minutes === 1 ? "" : "s"}.`
-				: "Settings rate limit reached — try again later."
-		);
-	}
+	assertNotRateLimited(status, responseHeaders, "Settings");
 
 	assertOk(status, json, "Page settings");
 	return json as PageSettingsView;
@@ -247,7 +263,7 @@ export async function trialPublish(
 	if (editToken) body.editToken = editToken;
 	if (renderTitle) body.renderTitle = true;
 
-	const { status, json } = await apiRequest({
+	const { status, json, headers: responseHeaders } = await apiRequest({
 		url: `${BASE_URL}/trial/publish`,
 		method: "POST",
 		contentType: "application/json",
@@ -258,6 +274,7 @@ export async function trialPublish(
 		},
 	});
 
+	assertNotRateLimited(status, responseHeaders, "Publishing");
 	assertOk(status, json, "Publish");
 	return json as PublishResponse;
 }

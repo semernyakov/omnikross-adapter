@@ -133,17 +133,32 @@ describe("publishNote", () => {
 		);
 	});
 
-	it("throws on 429 rate limit", async () => {
+	it("throws a friendly 429 message (no Retry-After → 'later')", async () => {
 		mockRequestUrl.mockResolvedValue({
 			status: 429,
-			json: { error: "Publishing quota exceeded" },
+			json: { error: "Rate limit exceeded. Try again in 2400 seconds." },
 			headers: {},
 			text: "",
 			arrayBuffer: new ArrayBuffer(0),
 		} as never);
 
+		// The raw server string is swallowed in favor of the friendly message.
 		await expect(publishNote("jb_key", "# Test", "Test")).rejects.toThrow(
-			"Publish: Publishing quota exceeded"
+			"Publishing rate limit reached — try again later."
+		);
+	});
+
+	it("throws a friendly 429 message with minutes from Retry-After", async () => {
+		mockRequestUrl.mockResolvedValue({
+			status: 429,
+			json: { error: "Rate limit exceeded. Try again in 2400 seconds." },
+			headers: { "retry-after": "2400" }, // 2400s → 40 minutes
+			text: "",
+			arrayBuffer: new ArrayBuffer(0),
+		} as never);
+
+		await expect(publishNote("jb_key", "# Test", "Test")).rejects.toThrow(
+			"Publishing rate limit reached — try again in about 40 minutes."
 		);
 	});
 
@@ -442,17 +457,31 @@ describe("trialPublish", () => {
 		expect(body.editToken).toBe("tok_abc123");
 	});
 
-	it("throws on 429 rate limit", async () => {
+	it("throws a friendly 429 message (no Retry-After → 'later')", async () => {
 		mockRequestUrl.mockResolvedValue({
 			status: 429,
-			json: { error: "Trial publish limit exceeded" },
+			json: { error: "Rate limit exceeded. Try again in 2400 seconds." },
 			headers: {},
 			text: "",
 			arrayBuffer: new ArrayBuffer(0),
 		} as never);
 
 		await expect(trialPublish("fp_device123", "# Test", "Test")).rejects.toThrow(
-			"Publish: Trial publish limit exceeded"
+			"Publishing rate limit reached — try again later."
+		);
+	});
+
+	it("throws a friendly 429 message with minutes from Retry-After", async () => {
+		mockRequestUrl.mockResolvedValue({
+			status: 429,
+			json: { error: "Rate limit exceeded. Try again in 120 seconds." },
+			headers: { "Retry-After": "120" }, // 120s → 2 minutes
+			text: "",
+			arrayBuffer: new ArrayBuffer(0),
+		} as never);
+
+		await expect(trialPublish("fp_device123", "# Test", "Test")).rejects.toThrow(
+			"Publishing rate limit reached — try again in about 2 minutes."
 		);
 	});
 });
