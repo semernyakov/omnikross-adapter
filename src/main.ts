@@ -337,15 +337,15 @@ export default class JotBirdPlugin extends Plugin {
 					if (!valueEl || valueEl.querySelector("div.jotbird-icons"))
 						return;
 
-					const iconsEl = activeDocument.createElement("div");
+					const iconsEl = createDiv();
 					iconsEl.classList.add("jotbird-icons");
 
-					const updateIcon = iconsEl.createEl("span");
+					const updateIcon = iconsEl.createSpan();
 					updateIcon.title = "Republish";
 					setIcon(updateIcon, "upload-cloud");
 					updateIcon.onclick = () => this.publishFile(file);
 
-					const copyIcon = iconsEl.createEl("span");
+					const copyIcon = iconsEl.createSpan();
 					copyIcon.title = "Copy link";
 					setIcon(copyIcon, "copy");
 					copyIcon.onclick = async () => {
@@ -353,7 +353,7 @@ export default class JotBirdPlugin extends Plugin {
 						new Notice("Link copied to clipboard");
 					};
 
-					const deleteIcon = iconsEl.createEl("span");
+					const deleteIcon = iconsEl.createSpan();
 					deleteIcon.title = "Unpublish";
 					setIcon(deleteIcon, "trash-2");
 					deleteIcon.onclick = () => this.unpublishNote(file);

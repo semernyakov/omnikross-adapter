@@ -22,10 +22,17 @@ if (typeof g.window === "undefined") {
 if (typeof g.activeDocument === "undefined") {
 	g.activeDocument = {
 		querySelectorAll: () => [] as unknown[],
-		createElement: () => ({
-			classList: { add: () => undefined },
-			createEl: () => ({ title: "", onclick: null }),
-			prepend: () => undefined,
-		}),
 	};
+}
+
+// addPropertyIcons() builds its detached container with Obsidian's global
+// createDiv() helper (createEl bound to "div"). querySelectorAll above returns
+// empty, so the loop body — and this helper — never runs in practice, but shim
+// it anyway so the path is sound if a future test populates the properties panel.
+if (typeof g.createDiv === "undefined") {
+	g.createDiv = () => ({
+		classList: { add: () => undefined },
+		createSpan: () => ({ title: "", onclick: null }),
+		prepend: () => undefined,
+	});
 }

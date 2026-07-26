@@ -356,6 +356,12 @@ function createMockEl(): MockElement {
 		classList: { add: vi.fn() },
 		style: {},
 		createEl: vi.fn((_tag: string, _opts?: unknown) => createMockEl()),
+		// Obsidian augments every element with createDiv()/createSpan() shorthands
+		// (createEl bound to "div"/"span"). The plugin uses them, so the mock must
+		// mirror them or those call sites throw "not a function" under test.
+		createDiv: vi.fn((_opts?: unknown) => createMockEl()),
+		createSpan: vi.fn((_opts?: unknown) => createMockEl()),
+		prepend: vi.fn(),
 		addClass: vi.fn(),
 		// Clearing a container discards the Settings built into it, exactly as the
 		// real containerEl.empty() does at the top of a render(). Keeps
@@ -373,6 +379,9 @@ interface MockElement {
 	classList: { add: (...args: string[]) => void };
 	style: Record<string, string>;
 	createEl: ReturnType<typeof vi.fn>;
+	createDiv: ReturnType<typeof vi.fn>;
+	createSpan: ReturnType<typeof vi.fn>;
+	prepend: ReturnType<typeof vi.fn>;
 	addClass: ReturnType<typeof vi.fn>;
 	empty: ReturnType<typeof vi.fn>;
 	setText: ReturnType<typeof vi.fn>;

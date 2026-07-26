@@ -140,7 +140,7 @@ export class PageSettingsModal extends Modal {
 
 		contentEl.createEl("h2", { text: "Page settings" });
 		const urlLine = contentEl.createEl("p", { cls: "jotbird-page-settings-url" });
-		urlLine.createEl("span", { text: this.file.basename, cls: "jotbird-page-settings-title" });
+		urlLine.createSpan({ text: this.file.basename, cls: "jotbird-page-settings-title" });
 		const link = urlLine.createEl("a", { text: view.url, href: view.url });
 		link.setAttr("target", "_blank");
 		// Obsidian is a Chromium view, so a _blank link hands the destination a live
@@ -395,19 +395,19 @@ export class DocumentListModal extends Modal {
 			return;
 		}
 
-		const list = contentEl.createEl("div", { cls: "jotbird-doc-list" });
+		const list = contentEl.createDiv({ cls: "jotbird-doc-list" });
 
 		for (const doc of this.documents) {
-			const item = list.createEl("div", { cls: "jotbird-doc-item" });
+			const item = list.createDiv({ cls: "jotbird-doc-item" });
 
-			const titleRow = item.createEl("div", { cls: "jotbird-doc-title-row" });
-			titleRow.createEl("span", {
+			const titleRow = item.createDiv({ cls: "jotbird-doc-title-row" });
+			titleRow.createSpan({
 				text: doc.title || doc.slug,
 				cls: "jotbird-doc-title",
 			});
 
 			const updated = new Date(doc.updatedAt);
-			titleRow.createEl("span", {
+			titleRow.createSpan({
 				text: updated.toLocaleDateString(),
 				cls: "jotbird-doc-date",
 			});
