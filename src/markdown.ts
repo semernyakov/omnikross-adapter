@@ -90,7 +90,8 @@ async function processImages(
 	vault: Vault,
 	apiKey: string,
 	sourcePath?: string,
-	onImageFailure?: (fileName: string) => void
+	onImageFailure?: (fileName: string) => void,
+	resolveLink?: LinkResolver
 ): Promise<string> {
 	// ⚠️ MIRROR of the server's ALLOWED_IMAGE_TYPES (workers/jotbird-share/src/handlers/images.ts),
 	// which accepts png/jpeg/gif/webp and NOTHING else — it also sniffs magic bytes, so the type
@@ -123,7 +124,7 @@ async function processImages(
 			continue;
 		}
 
-		const url = await resolveAndUploadImage(vault, fileName, apiKey, sourcePath);
+		const url = await resolveAndUploadImage(vault, fileName, apiKey, sourcePath, resolveLink);
 		if (url) {
 			replacements.push({ original: imageName, url });
 		} else {
@@ -144,7 +145,7 @@ async function processImages(
 			continue;
 		}
 
-		const url = await resolveAndUploadImage(vault, path, apiKey, sourcePath);
+		const url = await resolveAndUploadImage(vault, path, apiKey, sourcePath, resolveLink);
 		if (url) {
 			replacements.push({ original: imageName, url: `![${alt}](${url})` });
 		} else {
@@ -191,43 +192,78 @@ export function resolveVaultPath(linkPath: string, sourcePath?: string): string 
 	return folder.join("/");
 }
 
+/**
+ * Resolve a link the way Obsidian itself does — `metadataCache.getFirstLinkpathDest`.
+ *
+ * This is THE canonical resolver: it applies every rule Obsidian uses (relative paths, shortest-
+ * path matching, the "New link format" setting, extension handling), including rules we would
+ * otherwise have to keep rediscovering one bug at a time. Matching link text against the file list
+ * ourselves means reimplementing Obsidian's link resolution, and every gap in that reimplementation
+ * ships as an image that silently fails to publish.
+ *
+ * Injected rather than reached for through `app` so this module stays testable without a live
+ * Obsidian, and so the caller owns the coupling.
+ */
+export type LinkResolver = (linkpath: string, sourcePath: string) => TFile | null;
+
 async function resolveAndUploadImage(
 	vault: Vault,
 	fileName: string,
 	apiKey: string,
-	sourcePath?: string
+	sourcePath?: string,
+	resolveLink?: LinkResolver
 ): Promise<string | null> {
-	// Standard-markdown image links percent-encode special characters (a space becomes
-	// %20), but Obsidian's on-disk file paths use the literal characters. Match against
-	// both the raw and URL-decoded forms so e.g. "assets/Pasted%20image%20….png" resolves
-	// to the real "assets/Pasted image ….png" file (Obsidian's default pasted-image
-	// naming). Wiki-style links aren't encoded, so the decoded form equals the raw one and
-	// this is a no-op for them.
+	// Obsidian's own resolver first. It takes a decoded link path — a markdown link percent-encodes
+	// spaces, a wikilink does not — and any `#anchor`/`?query` tail is addressing, not filename.
+	if (resolveLink) {
+		const linkpath = stripLinkFragment(fileName);
+		const decoded = safeDecode(linkpath);
+		// Deduped: a WIKI link is never percent-encoded, so the decoded form is identical and the
+		// second lookup would just repeat the first.
+		const forms = decoded === linkpath ? [linkpath] : [linkpath, decoded];
+		for (const form of forms) {
+			const hit = resolveLink(form, sourcePath ?? "");
+			if (hit) return uploadResolved(vault, hit, apiKey);
+		}
+	}
+	// FALLBACK — only reached when no resolver was injected (unit tests, and defence in depth).
+	// Production always injects Obsidian's, so this scan is not the path that matters; it exists so
+	// the module keeps working standalone. It matches the raw, vault-normalised and URL-decoded
+	// forms against the file list.
 	const forms = [fileName, resolveVaultPath(fileName, sourcePath)];
 	const candidates: string[] = [];
 	for (const form of forms) {
-		if (!candidates.includes(form)) candidates.push(form);
-		try {
-			const decoded = decodeURIComponent(form);
-			if (!candidates.includes(decoded)) candidates.push(decoded);
-		} catch {
-			// Malformed %-sequence — keep the raw form only.
+		for (const variant of [form, safeDecode(form)]) {
+			if (!candidates.includes(variant)) candidates.push(variant);
 		}
 	}
 
-	// Try to resolve the file using Obsidian's link resolution
 	const resolved = vault.getFiles().find((f) =>
 		candidates.some((c) => f.path === c || f.name === c || f.path.endsWith("/" + c))
 	);
-
 	if (!resolved) return null;
+	return uploadResolved(vault, resolved, apiKey);
+}
 
+/** Percent-decode when possible; a malformed %-sequence yields the input unchanged. */
+function safeDecode(value: string): string {
 	try {
-		const data = await vault.readBinary(resolved);
-		const mimeType = getMimeType(resolved.extension);
-		if (!mimeType) return null;
+		return decodeURIComponent(value);
+	} catch {
+		return value;
+	}
+}
 
-		const result = await uploadImage(apiKey, data, resolved.name, mimeType);
+/**
+ * Read a resolved vault file and upload it. Shared by both resolution paths so the type gate and
+ * the failure behaviour can't drift between them.
+ */
+async function uploadResolved(vault: Vault, file: TFile, apiKey: string): Promise<string | null> {
+	try {
+		const mimeType = getMimeType(file.extension);
+		if (!mimeType) return null;
+		const data = await vault.readBinary(file);
+		const result = await uploadImage(apiKey, data, file.name, mimeType);
 		return result.url;
 	} catch {
 		return null;
@@ -257,12 +293,16 @@ export async function processMarkdown(
 	vault: Vault,
 	apiKey: string,
 	shouldStripTags: boolean,
-	opts?: { sourcePath?: string; onImageFailure?: (fileName: string) => void }
+	opts?: {
+		sourcePath?: string;
+		onImageFailure?: (fileName: string) => void;
+		resolveLink?: LinkResolver;
+	}
 ): Promise<string> {
 	let md = stripFrontmatter(content);
 	md = stripComments(md);
 	// Process images before converting wiki links, so ![[image.png]] is still intact
-	md = await processImages(md, vault, apiKey, opts?.sourcePath, opts?.onImageFailure);
+	md = await processImages(md, vault, apiKey, opts?.sourcePath, opts?.onImageFailure, opts?.resolveLink);
 	md = convertWikiLinks(md);
 	if (shouldStripTags) {
 		md = stripTags(md);

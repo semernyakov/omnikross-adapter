@@ -684,7 +684,17 @@ export default class JotBirdPlugin extends Plugin {
 				this.app.vault,
 				this.settings.apiKey,
 				this.settings.stripTags,
-				{ sourcePath: file.path, onImageFailure: (name) => failedImages.push(name) }
+				{
+					sourcePath: file.path,
+					onImageFailure: (name) => failedImages.push(name),
+					// Obsidian's OWN link resolver. Matching link text against the file list
+					// ourselves means reimplementing Obsidian's resolution rules — relative paths,
+					// shortest-path matching, the "New link format" setting — and every gap in that
+					// reimplementation ships as an image that silently fails to publish. Let
+					// Obsidian answer the question it already knows the answer to.
+					resolveLink: (linkpath, sourcePath) =>
+						this.app.metadataCache.getFirstLinkpathDest(linkpath, sourcePath),
+				}
 			);
 			this.noticeImageFailures(failedImages);
 			// Resolve the title and body per the user's title mode. "auto" preserves the

@@ -641,3 +641,118 @@ describe("applyTitleMode", () => {
 		});
 	});
 });
+
+
+// ---- Obsidian's own link resolver (preferred over our matching) ----
+
+describe("resolveLink (Obsidian's resolver)", () => {
+  const imageAt = (path: string) => {
+    const f = new TFile();
+    f.path = path;
+    f.name = path.split("/").pop() as string;
+    f.basename = f.name.replace(/\.[^.]+$/, "");
+    f.extension = path.split(".").pop() as string;
+    return f;
+  };
+
+  beforeEach(() => {
+    mockUploadImage.mockReset();
+    mockUploadImage.mockResolvedValue({ url: "https://share.jotbird.com/images/r.png" });
+  });
+
+  it("uses the resolver and uploads what IT returns", async () => {
+    const target = imageAt("deep/nested/actual.png");
+    // An EMPTY vault: only the resolver can find this file, so a pass proves the resolver
+    // result is what gets uploaded rather than our fallback scan.
+    const vault = makeVault([]);
+    vault.readBinary = vi.fn().mockResolvedValue(new ArrayBuffer(8));
+    const resolveLink = vi.fn().mockReturnValue(target);
+
+    const out = await processMarkdown("![[whatever.png]]", vault, "key", false, {
+      sourcePath: "notes/My Note.md",
+      resolveLink,
+    });
+
+    expect(resolveLink).toHaveBeenCalledWith("whatever.png", "notes/My Note.md");
+    expect(out).toBe("![](https://share.jotbird.com/images/r.png)");
+    expect(mockUploadImage).toHaveBeenCalledWith("key", expect.any(ArrayBuffer), "actual.png", "image/png");
+  });
+
+  it("passes the resolver a DECODED link path and no #anchor", async () => {
+    // A markdown link percent-encodes spaces; Obsidian's resolver expects the real name.
+    const target = imageAt("attachments/Pasted image 1.png");
+    const vault = makeVault([]);
+    vault.readBinary = vi.fn().mockResolvedValue(new ArrayBuffer(8));
+    const resolveLink = vi.fn((lp: string) => (lp === "attachments/Pasted image 1.png" ? target : null));
+
+    const out = await processMarkdown(
+      "![a](attachments/Pasted%20image%201.png#thumb)",
+      vault, "key", false,
+      { sourcePath: "notes/My Note.md", resolveLink }
+    );
+    expect(out).toContain("https://share.jotbird.com/images/r.png");
+  });
+
+  it("falls back to the vault scan when the resolver finds nothing", async () => {
+    // Defence in depth: a resolver miss must not lose an image our own matching can still find.
+    const target = imageAt("attachments/diagram.png");
+    const vault = makeVault([target]);
+    vault.readBinary = vi.fn().mockResolvedValue(new ArrayBuffer(8));
+    const resolveLink = vi.fn().mockReturnValue(null);
+
+    const out = await processMarkdown("![[diagram.png]]", vault, "key", false, {
+      sourcePath: "notes/My Note.md",
+      resolveLink,
+    });
+    expect(resolveLink).toHaveBeenCalled();
+    expect(out).toBe("![](https://share.jotbird.com/images/r.png)");
+  });
+
+  it("still reports a failure when NEITHER the resolver nor the scan finds it", async () => {
+    const failed: string[] = [];
+    await processMarkdown("![[gone.png]]", makeVault([]), "key", false, {
+      sourcePath: "notes/My Note.md",
+      resolveLink: () => null,
+      onImageFailure: (n) => failed.push(n),
+    });
+    expect(failed).toEqual(["gone.png"]);
+  });
+
+  it("does not upload a resolver hit whose type the server rejects", async () => {
+    // The link says .png (so it passes the extension gate) but the resolver returns an SVG.
+    // The gate inside uploadResolved is the only thing standing between that and a 400 — an
+    // ".svg link" would have been rejected earlier and never exercise this path at all.
+    const svg = imageAt("assets/logo.svg");
+    const vault = makeVault([]);
+    vault.readBinary = vi.fn().mockResolvedValue(new ArrayBuffer(8));
+    await processMarkdown("![l](assets/logo.png)", vault, "key", false, {
+      sourcePath: "notes/My Note.md",
+      resolveLink: () => svg,
+    });
+    expect(mockUploadImage).not.toHaveBeenCalled();
+  });
+
+  it("does not read the file's bytes for a type it will reject", async () => {
+    // The type gate runs BEFORE readBinary — no point pulling a large file off disk to discard it.
+    const svg = imageAt("assets/logo.svg");
+    const vault = makeVault([]);
+    const readBinary = vi.fn().mockResolvedValue(new ArrayBuffer(8));
+    vault.readBinary = readBinary;
+    await processMarkdown("![l](assets/logo.png)", vault, "key", false, {
+      sourcePath: "notes/My Note.md",
+      resolveLink: () => svg,
+    });
+    expect(readBinary).not.toHaveBeenCalled();
+  });
+
+  it("calls the resolver ONCE for a wiki link (no duplicate lookup)", async () => {
+    // A wikilink is never percent-encoded, so the decoded form is identical — looking it up
+    // twice is pure waste.
+    const resolveLink = vi.fn().mockReturnValue(null);
+    await processMarkdown("![[diagram.png]]", makeVault([]), "key", false, {
+      sourcePath: "notes/My Note.md",
+      resolveLink,
+    });
+    expect(resolveLink).toHaveBeenCalledTimes(1);
+  });
+});
