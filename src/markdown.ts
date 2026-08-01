@@ -88,9 +88,24 @@ function isInsideCode(offset: number, regions: Array<{ start: number; end: numbe
 async function processImages(
 	md: string,
 	vault: Vault,
-	apiKey: string
+	apiKey: string,
+	sourcePath?: string,
+	onImageFailure?: (fileName: string) => void
 ): Promise<string> {
-	const imageExtensions = /\.(png|jpe?g|gif|webp|svg)$/i;
+	// ⚠️ MIRROR of the server's ALLOWED_IMAGE_TYPES (workers/jotbird-share/src/handlers/images.ts),
+	// which accepts png/jpeg/gif/webp and NOTHING else — it also sniffs magic bytes, so the type
+	// can't be talked around. SVG used to be listed here and is deliberately absent server-side
+	// (it can carry active content, and the web app excludes it for the same reason). The mismatch
+	// was invisible and total: every .svg embed resolved, uploaded, got a 400, threw, was swallowed
+	// as "couldn't upload", and shipped its RAW syntax to the published page. Adding a format here
+	// without adding it there recreates exactly that.
+	const imageExtensions = /\.(png|jpe?g|gif|webp)$/i;
+	// Formats that are unmistakably IMAGES but that the server will not accept. They have to be
+	// told apart from a plain `![[some-note]]` embed: a note embed is not an image and must pass
+	// through quietly, whereas an unsupported image is a picture the user expects to see on the
+	// page — skipping it without a word is how a `.svg` reached a published page as the literal
+	// text "!logo.svg" with nothing to explain it.
+	const unsupportedImageExtensions = /\.(svg|bmp|avif|heic|heif|tiff?|ico)$/i;
 	const codeRegions = buildCodeRegions(md);
 
 	// Collect all image references to process
@@ -103,11 +118,16 @@ async function processImages(
 		if (isInsideCode(match.index, codeRegions)) continue;
 		const imageName = match[0];
 		const fileName = match[1];
-		if (!imageExtensions.test(fileName)) continue;
+		if (!imageExtensions.test(stripLinkFragment(fileName))) {
+			if (unsupportedImageExtensions.test(stripLinkFragment(fileName))) onImageFailure?.(fileName);
+			continue;
+		}
 
-		const url = await resolveAndUploadImage(vault, fileName, apiKey);
+		const url = await resolveAndUploadImage(vault, fileName, apiKey, sourcePath);
 		if (url) {
 			replacements.push({ original: imageName, url });
+		} else {
+			onImageFailure?.(fileName);
 		}
 	}
 
@@ -119,11 +139,16 @@ async function processImages(
 		const imageName = match[0];
 		const alt = match[1];
 		const path = match[2];
-		if (!imageExtensions.test(path)) continue;
+		if (!imageExtensions.test(stripLinkFragment(path))) {
+			if (unsupportedImageExtensions.test(stripLinkFragment(path))) onImageFailure?.(path);
+			continue;
+		}
 
-		const url = await resolveAndUploadImage(vault, path, apiKey);
+		const url = await resolveAndUploadImage(vault, path, apiKey, sourcePath);
 		if (url) {
 			replacements.push({ original: imageName, url: `![${alt}](${url})` });
+		} else {
+			onImageFailure?.(path);
 		}
 	}
 
@@ -136,10 +161,41 @@ async function processImages(
 	return md;
 }
 
+/**
+ * Strip a link's `#anchor` / `?query` tail. Obsidian writes these on image embeds (sizing hints,
+ * cache-busters), and they made the extension test fail outright — so the reference was skipped
+ * before any upload was even attempted and shipped to the page as raw syntax.
+ */
+export function stripLinkFragment(path: string): string {
+	return path.split(/[#?]/)[0];
+}
+
+/**
+ * Turn a link path into the vault-relative form the file list uses.
+ *
+ * Obsidian's **"Relative path to file"** link setting (Files & Links → New link format) writes
+ * `../attachments/x.png`, and a leading `/` or `./` also appear in hand-written links. None of
+ * those match a vault-relative `attachments/x.png` by string comparison, so the image silently
+ * failed to resolve and the raw markdown was published. `..` is resolved against the FOLDER of the
+ * note being published, which is why the source path has to be threaded down here.
+ */
+export function resolveVaultPath(linkPath: string, sourcePath?: string): string {
+	const clean = stripLinkFragment(linkPath).replace(/^\/+/, "");
+	if (!/^\.\.?\//.test(clean)) return clean;
+	const folder = sourcePath ? sourcePath.split("/").slice(0, -1) : [];
+	for (const segment of clean.split("/")) {
+		if (segment === "" || segment === ".") continue;
+		if (segment === "..") folder.pop();
+		else folder.push(segment);
+	}
+	return folder.join("/");
+}
+
 async function resolveAndUploadImage(
 	vault: Vault,
 	fileName: string,
-	apiKey: string
+	apiKey: string,
+	sourcePath?: string
 ): Promise<string | null> {
 	// Standard-markdown image links percent-encode special characters (a space becomes
 	// %20), but Obsidian's on-disk file paths use the literal characters. Match against
@@ -147,12 +203,16 @@ async function resolveAndUploadImage(
 	// to the real "assets/Pasted image ….png" file (Obsidian's default pasted-image
 	// naming). Wiki-style links aren't encoded, so the decoded form equals the raw one and
 	// this is a no-op for them.
-	const candidates = [fileName];
-	try {
-		const decoded = decodeURIComponent(fileName);
-		if (decoded !== fileName) candidates.push(decoded);
-	} catch {
-		// Malformed %-sequence — keep the raw form only.
+	const forms = [fileName, resolveVaultPath(fileName, sourcePath)];
+	const candidates: string[] = [];
+	for (const form of forms) {
+		if (!candidates.includes(form)) candidates.push(form);
+		try {
+			const decoded = decodeURIComponent(form);
+			if (!candidates.includes(decoded)) candidates.push(decoded);
+		} catch {
+			// Malformed %-sequence — keep the raw form only.
+		}
 	}
 
 	// Try to resolve the file using Obsidian's link resolution
@@ -181,7 +241,8 @@ function getMimeType(ext: string): string | null {
 		jpeg: "image/jpeg",
 		gif: "image/gif",
 		webp: "image/webp",
-		svg: "image/svg+xml",
+		// No `svg` — see the imageExtensions note above. Leaving it here would be a live trap: it
+		// is only unreachable because the extension regex filters SVG out first.
 	};
 	return map[ext.toLowerCase()] ?? null;
 }
@@ -195,12 +256,13 @@ export async function processMarkdown(
 	content: string,
 	vault: Vault,
 	apiKey: string,
-	shouldStripTags: boolean
+	shouldStripTags: boolean,
+	opts?: { sourcePath?: string; onImageFailure?: (fileName: string) => void }
 ): Promise<string> {
 	let md = stripFrontmatter(content);
 	md = stripComments(md);
 	// Process images before converting wiki links, so ![[image.png]] is still intact
-	md = await processImages(md, vault, apiKey);
+	md = await processImages(md, vault, apiKey, opts?.sourcePath, opts?.onImageFailure);
 	md = convertWikiLinks(md);
 	if (shouldStripTags) {
 		md = stripTags(md);

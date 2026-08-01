@@ -1,6 +1,6 @@
 import { describe, it, expect, vi, beforeEach } from "vitest";
 import { TFile, Vault } from "obsidian";
-import { processMarkdown, extractTitle, applyTitleMode } from "./markdown";
+import { processMarkdown, extractTitle, applyTitleMode, resolveVaultPath } from "./markdown";
 
 // Mock the api module to control uploadImage behavior
 vi.mock("./api", () => ({
@@ -309,7 +309,11 @@ describe("image processing", () => {
 		expect(result).toBe("!fail.png");
 	});
 
-	it("handles supported image extensions (webp, gif, svg)", async () => {
+	it("does NOT attempt to upload an SVG — the server rejects it", async () => {
+		// This test previously asserted SVG uploads SUCCEED, which only passed because the mock
+		// always resolves. The real server's ALLOWED_IMAGE_TYPES has no SVG (it carries active
+		// content; the web app excludes it too), so every .svg embed 400'd, was swallowed as
+		// "couldn't upload", and shipped its raw syntax to the published page.
 		const svgFile = new TFile();
 		svgFile.path = "icon.svg";
 		svgFile.name = "icon.svg";
@@ -317,13 +321,158 @@ describe("image processing", () => {
 		svgFile.extension = "svg";
 
 		const vault = makeVault([svgFile]);
-		vault.readBinary = vi.fn().mockResolvedValue(new ArrayBuffer(8));
-		mockUploadImage.mockResolvedValue({ url: "https://share.jotbird.com/images/svg.svg" });
-
 		const input = "![[icon.svg]]";
-		const result = await processMarkdown(input, vault, "key", false);
-		expect(result).toBe("![](https://share.jotbird.com/images/svg.svg)");
-		expect(mockUploadImage).toHaveBeenCalledWith("key", expect.any(ArrayBuffer), "icon.svg", "image/svg+xml");
+		await processMarkdown(input, vault, "key", false);
+		expect(mockUploadImage).not.toHaveBeenCalled();
+	});
+
+	it("uploads webp and gif", async () => {
+		const gif = new TFile();
+		gif.path = "anim.gif";
+		gif.name = "anim.gif";
+		gif.basename = "anim";
+		gif.extension = "gif";
+
+		const vault = makeVault([gif]);
+		vault.readBinary = vi.fn().mockResolvedValue(new ArrayBuffer(8));
+		mockUploadImage.mockResolvedValue({ url: "https://share.jotbird.com/images/a.gif" });
+
+		const result = await processMarkdown("![[anim.gif]]", vault, "key", false);
+		expect(result).toBe("![](https://share.jotbird.com/images/a.gif)");
+		expect(mockUploadImage).toHaveBeenCalledWith("key", expect.any(ArrayBuffer), "anim.gif", "image/gif");
+	});
+});
+
+// ---- Image path resolution (the forms Obsidian actually writes) ----
+
+describe("image path resolution", () => {
+	const imageAt = (path: string) => {
+		const f = new TFile();
+		f.path = path;
+		f.name = path.split("/").pop() as string;
+		f.basename = f.name.replace(/\.[^.]+$/, "");
+		f.extension = path.split(".").pop() as string;
+		return f;
+	};
+
+	const vaultWithDiagram = () => {
+		const vault = makeVault([imageAt("attachments/diagram.png")]);
+		vault.readBinary = vi.fn().mockResolvedValue(new ArrayBuffer(8));
+		return vault;
+	};
+
+	beforeEach(() => {
+		mockUploadImage.mockResolvedValue({ url: "https://share.jotbird.com/images/x.png" });
+	});
+
+	it("resolves a ../ relative path against the note's folder", async () => {
+		// Obsidian's "Relative path to file" link setting writes these. They matched nothing, so
+		// the PNG silently failed and the raw markdown was published.
+		const result = await processMarkdown(
+			"![diagram](../attachments/diagram.png)",
+			vaultWithDiagram(),
+			"key",
+			false,
+			// Note in notes/, image in attachments/ at the vault root — so `..` pops "notes"
+			// and the link resolves to attachments/diagram.png.
+			{ sourcePath: "notes/My Note.md" }
+		);
+		expect(result).toBe("![diagram](https://share.jotbird.com/images/x.png)");
+	});
+
+	it("resolves ../ correctly from a DEEPER folder (no false match)", () => {
+		// From notes/sub/, one `..` reaches notes/ — not the vault root. Getting this wrong in the
+		// permissive direction would resolve to the wrong file, which is worse than not resolving.
+		expect(resolveVaultPath("../attachments/diagram.png", "notes/sub/My Note.md")).toBe(
+			"notes/attachments/diagram.png"
+		);
+		expect(resolveVaultPath("../attachments/diagram.png", "notes/My Note.md")).toBe(
+			"attachments/diagram.png"
+		);
+	});
+
+	it("resolves a ./ relative path", async () => {
+		const result = await processMarkdown(
+			"![d](./attachments/diagram.png)",
+			vaultWithDiagram(),
+			"key",
+			false,
+			{ sourcePath: "My Note.md" }
+		);
+		expect(result).toBe("![d](https://share.jotbird.com/images/x.png)");
+	});
+
+	it("resolves a leading-slash path", async () => {
+		const result = await processMarkdown(
+			"![d](/attachments/diagram.png)",
+			vaultWithDiagram(),
+			"key",
+			false
+		);
+		expect(result).toBe("![d](https://share.jotbird.com/images/x.png)");
+	});
+
+	it("resolves a path carrying an #anchor", async () => {
+		// The extension test ran on the RAW path, so "diagram.png#thumb" wasn't even recognised
+		// as an image and was skipped before any upload was attempted.
+		const result = await processMarkdown(
+			"![d](attachments/diagram.png#thumb)",
+			vaultWithDiagram(),
+			"key",
+			false
+		);
+		expect(result).toBe("![d](https://share.jotbird.com/images/x.png)");
+	});
+
+	it("still resolves percent-encoded spaces (the v0.4.13 fix)", async () => {
+		const vault = makeVault([imageAt("attachments/Pasted image 1.png")]);
+		vault.readBinary = vi.fn().mockResolvedValue(new ArrayBuffer(8));
+		const result = await processMarkdown(
+			"![](attachments/Pasted%20image%201.png)",
+			vault,
+			"key",
+			false
+		);
+		expect(result).toBe("![](https://share.jotbird.com/images/x.png)");
+	});
+
+	it("reports every image it could not publish", async () => {
+		const failed: string[] = [];
+		await processMarkdown(
+			"![[missing.png]]\n\n![a](also-missing.png)",
+			makeVault([]),
+			"key",
+			false,
+			{ onImageFailure: (n) => failed.push(n) }
+		);
+		expect(failed).toEqual(["missing.png", "also-missing.png"]);
+	});
+
+	it("reports an UNSUPPORTED image format instead of dropping it silently", async () => {
+		// A .svg is skipped before any upload (the server rejects it), and the raw embed then
+		// publishes as the literal text "!logo.svg". Saying nothing left the user to discover
+		// that on the live page.
+		const failed: string[] = [];
+		await processMarkdown("![[logo.svg]]", makeVault([]), "key", false, {
+			onImageFailure: (n) => failed.push(n),
+		});
+		expect(failed).toEqual(["logo.svg"]);
+	});
+
+	it("reports an unsupported format written as a markdown image too", async () => {
+		const failed: string[] = [];
+		await processMarkdown("![l](assets/logo.svg)", makeVault([]), "key", false, {
+			onImageFailure: (n) => failed.push(n),
+		});
+		expect(failed).toEqual(["assets/logo.svg"]);
+	});
+
+	it("does NOT report a non-image wiki embed as a failed image", async () => {
+		const failed: string[] = [];
+		await processMarkdown("![[some-note]]", makeVault([]), "key", false, {
+			onImageFailure: (n) => failed.push(n),
+		});
+		expect(failed).toEqual([]);
 	});
 });
 

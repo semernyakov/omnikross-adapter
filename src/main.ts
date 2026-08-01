@@ -437,6 +437,25 @@ export default class JotBirdPlugin extends Plugin {
 	 * `pro_lapsed` is never suppressed: it fires once per page by construction
 	 * (the strip removes the value) and is a churn-worthy event.
 	 */
+	/**
+	 * Tell the user which images didn't make it onto the page.
+	 *
+	 * NOT suppressed on repeat, unlike the settings warnings below: a dropped image is a visible
+	 * defect on the published page every time it is republished, and staying quiet about it is what
+	 * let raw `![[…]]` syntax reach a live page unnoticed in the first place.
+	 */
+	private noticeImageFailures(failed: string[]): void {
+		if (failed.length === 0) return;
+		const names = [...new Set(failed)];
+		const shown = names.slice(0, 5).join(", ");
+		const more = names.length > 5 ? ` and ${names.length - 5} more` : "";
+		new Notice(
+			`${names.length} image${names.length === 1 ? "" : "s"} couldn't be published (${shown}${more}). ` +
+				`Check the file exists in your vault and is a PNG, JPEG, GIF or WebP under 10 MB.`,
+			10000
+		);
+	}
+
 	private noticePublishWarnings(file: TFile, warnings: PublishWarning[] | undefined): void {
 		if (!warnings || warnings.length === 0) return;
 
@@ -655,12 +674,19 @@ export default class JotBirdPlugin extends Plugin {
 
 		try {
 			const content = await this.app.vault.read(file);
+			// An image that can't be resolved or uploaded is left in the markdown and PUBLISHED as
+			// raw syntax — a wiki embed even loses its brackets on the way out and lands on the page
+			// as literal "!photo.png". That used to happen silently, so the first anyone knew was
+			// seeing it on the live page. Collect them and say so.
+			const failedImages: string[] = [];
 			const processed = await processMarkdown(
 				content,
 				this.app.vault,
 				this.settings.apiKey,
-				this.settings.stripTags
+				this.settings.stripTags,
+				{ sourcePath: file.path, onImageFailure: (name) => failedImages.push(name) }
 			);
+			this.noticeImageFailures(failedImages);
 			// Resolve the title and body per the user's title mode. "auto" preserves the
 			// original behavior (inject `# title` only when the body has no heading);
 			// "filename"/"h1" render a dedicated page-title header on the published page.
