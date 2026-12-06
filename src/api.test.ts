@@ -55,6 +55,17 @@ describe("configuration and authentication", () => {
 		expect(extractSessionCookie({})).toBe("");
 	});
 
+	it("extracts the session cookie when Obsidian returns Set-Cookie as an array", () => {
+		expect(
+			extractSessionCookie({
+				"set-cookie": [
+					"authjs.callback-url=http%3A%2F%2Flocalhost%3A3000; Path=/; HttpOnly",
+					"authjs.session-token=from-array; Path=/; HttpOnly",
+				],
+			})
+		).toBe("authjs.session-token=from-array");
+	});
+
 	it("logs in without retaining the password in settings", async () => {
 		const config = settings();
 		mockRequestUrl.mockResolvedValue(

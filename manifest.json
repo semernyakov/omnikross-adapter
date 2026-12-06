@@ -1,7 +1,7 @@
 {
 	"id": "omnikross",
 	"name": "OmniKross",
-	"version": "0.1.0",
+	"version": "0.1.1",
 	"minAppVersion": "1.4.4",
 	"description": "Send Obsidian notes to OmniKross and update them as immutable document versions.",
 	"author": "OmniKross",

@@ -73,12 +73,16 @@ async function apiRequest(
 	return { status: response.status, json, headers: response.headers ?? {} };
 }
 
-export function extractSessionCookie(headers: Record<string, string>): string {
+export function extractSessionCookie(headers: Record<string, unknown>): string {
 	const key = Object.keys(headers).find((name) => name.toLowerCase() === "set-cookie");
-	const raw = key ? headers[key] : "";
-	if (!raw) return "";
-	const match = raw.match(/(?:^|,\s*)((?:__Secure-)?(?:authjs|next-auth)\.session-token=[^;]+)/i);
-	return match?.[1] ?? "";
+	const raw: unknown = key ? headers[key] : "";
+	const values = Array.isArray(raw) ? raw : [raw];
+	for (const value of values) {
+		if (typeof value !== "string") continue;
+		const match = value.match(/(?:^|,\s*)((?:__Secure-)?(?:authjs|next-auth)\.session-token=[^;]+)/i);
+		if (match) return match[1];
+	}
+	return "";
 }
 
 export async function login(settings: OmniKrossSettings, password: string): Promise<string> {
