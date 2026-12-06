@@ -76,6 +76,7 @@ export class FileManager {
 // --- MetadataCache mock ---
 export class MetadataCache {
 	getFileCache = vi.fn().mockReturnValue(null);
+	getFirstLinkpathDest = vi.fn().mockReturnValue(null);
 }
 
 // --- Setting mock ---
@@ -295,7 +296,7 @@ export class PluginSettingTab {
 // --- Plugin mock ---
 export class Plugin {
 	app: MockApp;
-	manifest = { id: "jotbird", name: "JotBird", version: "0.1.0" };
+	manifest = { id: "omnikross", name: "OmniKross", version: "0.1.0" };
 
 	private _data: unknown = null;
 

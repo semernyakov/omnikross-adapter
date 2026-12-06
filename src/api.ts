@@ -1,359 +1,205 @@
 import { requestUrl, RequestUrlParam } from "obsidian";
 import {
-	PublishResponse,
+	DocumentListItem,
 	DocumentListResponse,
-	DeleteResponse,
-	ClaimResponse,
 	ImageUploadResponse,
-	PagePublishSettings,
-	PageSettingsView,
-	PageSettingsPatch,
+	OmniKrossSettings,
+	PublishResponse,
 } from "./types";
 
-const BASE_URL = "https://api.jotbird.com";
-const IMAGE_UPLOAD_URL = `${BASE_URL}/preview/upload-image`;
-// Default until the plugin sets the real manifest version at load via
-// setClientVersion(). The 0.0.0 sentinel makes an uninitialized client obvious
-// in the logs; it should never appear in production, where onload() sets it
-// before any request can fire.
-let userAgent = "jotbird-obsidian/0.0.0";
+let userAgent = "omnikross-obsidian/0.0.0";
 
-/**
- * Set the User-Agent client version from the plugin manifest. Called once at
- * plugin load (main.ts onload passes this.manifest.version) so every request
- * reports the real installed version instead of a hardcoded literal that drifts
- * out of date each release.
- */
 export function setClientVersion(version: string): void {
-	userAgent = `jotbird-obsidian/${version}`;
+	userAgent = `omnikross-obsidian/${version}`;
 }
 
-function headers(apiKey: string): Record<string, string> {
-	const h: Record<string, string> = { "User-Agent": userAgent };
-	if (apiKey) {
-		h.Authorization = `Bearer ${apiKey}`;
+export function normalizeBaseUrl(value: string): string {
+	const url = new URL(value.trim());
+	if (url.protocol !== "http:" && url.protocol !== "https:") {
+		throw new Error("Адрес OmniKross должен использовать HTTP или HTTPS.");
 	}
-	return h;
+	if (url.username || url.password || url.search || url.hash) {
+		throw new Error("Адрес OmniKross не должен содержать учётные данные, параметры или якорь.");
+	}
+	return url.toString().replace(/\/+$/, "");
 }
 
-async function apiRequest(params: RequestUrlParam): Promise<{ status: number; json: unknown; headers: Record<string, string> }> {
-	const response = await requestUrl({ ...params, throw: false });
+export function documentUrl(settings: OmniKrossSettings, documentId: string): string {
+	return `${normalizeBaseUrl(settings.baseUrl)}/documents/${encodeURIComponent(documentId)}`;
+}
+
+function responseError(json: unknown, status: number): string {
+	if (json && typeof json === "object") {
+		const error = (json as { error?: unknown }).error;
+		if (typeof error === "string") return error;
+		if (error && typeof error === "object" && "message" in error) {
+			const message = (error as { message?: unknown }).message;
+			if (typeof message === "string") return message;
+		}
+	}
+	return `Запрос завершился со статусом ${status}.`;
+}
+
+async function apiRequest(
+	settings: OmniKrossSettings,
+	path: string,
+	params: Partial<RequestUrlParam> = {}
+): Promise<{ status: number; json: unknown; headers: Record<string, string> }> {
+	if (!settings.sessionCookie) {
+		throw new Error("Сначала войдите в OmniKross в настройках плагина.");
+	}
+	const response = await requestUrl({
+		url: `${normalizeBaseUrl(settings.baseUrl)}${path}`,
+		throw: false,
+		...params,
+		headers: {
+			"User-Agent": userAgent,
+			Cookie: settings.sessionCookie,
+			...params.headers,
+		},
+	});
 	let json: unknown;
 	try {
 		json = response.json;
 	} catch {
-		// Response body is not valid JSON (e.g. plain-text "Not found")
-		json = { error: response.text || `Request failed with status ${response.status}` };
+		json = null;
+	}
+	if (response.status < 200 || response.status >= 300) {
+		if (response.status === 401) {
+			throw new Error("Сессия OmniKross истекла. Войдите снова в настройках плагина.");
+		}
+		throw new Error(responseError(json, response.status));
 	}
 	return { status: response.status, json, headers: response.headers ?? {} };
 }
 
-function assertOk(status: number, json: unknown, context: string): void {
-	if (status >= 400) {
-		const errMsg =
-			json && typeof json === "object" && "error" in json
-				? (json as { error: string }).error
-				: `Request failed with status ${status}`;
-		throw new Error(`${context}: ${errMsg}`);
+export function extractSessionCookie(headers: Record<string, string>): string {
+	const key = Object.keys(headers).find((name) => name.toLowerCase() === "set-cookie");
+	const raw = key ? headers[key] : "";
+	if (!raw) return "";
+	const match = raw.match(/(?:^|,\s*)((?:__Secure-)?(?:authjs|next-auth)\.session-token=[^;]+)/i);
+	return match?.[1] ?? "";
+}
+
+export async function login(settings: OmniKrossSettings, password: string): Promise<string> {
+	if (!settings.email.trim()) throw new Error("Укажите email аккаунта OmniKross.");
+	if (!password) throw new Error("Укажите пароль аккаунта OmniKross.");
+	const response = await requestUrl({
+		url: `${normalizeBaseUrl(settings.baseUrl)}/api/auth/login`,
+		method: "POST",
+		contentType: "application/json",
+		body: JSON.stringify({
+			email: settings.email.trim(),
+			password,
+			...(settings.tenant.trim() ? { tenant: settings.tenant.trim() } : {}),
+		}),
+		headers: { "User-Agent": userAgent },
+		throw: false,
+	});
+	if (response.status < 200 || response.status >= 300) {
+		let json: unknown = null;
+		try {
+			json = response.json;
+		} catch {
+			// The status below is sufficient when the response is not JSON.
+		}
+		throw new Error(responseError(json, response.status));
 	}
+	const cookie = extractSessionCookie(response.headers ?? {});
+	if (!cookie) {
+		throw new Error("OmniKross не вернул сессионный cookie. Проверьте совместимость сервера.");
+	}
+	return cookie;
 }
 
-/**
- * Render a 429 as a friendly, actionable message instead of surfacing the raw
- * server string ("Rate limit exceeded. Try again in 2400 seconds."). Reads the
- * Retry-After header and rounds UP to whole minutes; falls back to "later" when
- * the header is missing/unparseable. `label` names the bucket ("Publishing",
- * "Settings") so the sentence reads naturally. No-op for any non-429 status —
- * callers still run their normal assertOk afterward.
- */
-function assertNotRateLimited(
-	status: number,
-	responseHeaders: Record<string, string>,
-	label: string
-): void {
-	if (status !== 429) return;
-	const retryAfter = parseInt(responseHeaders["retry-after"] ?? responseHeaders["Retry-After"] ?? "", 10);
-	const minutes = Number.isFinite(retryAfter) ? Math.max(1, Math.ceil(retryAfter / 60)) : null;
-	throw new Error(
-		minutes
-			? `${label} rate limit reached — try again in about ${minutes} minute${minutes === 1 ? "" : "s"}.`
-			: `${label} rate limit reached — try again later.`
-	);
+interface DocumentDto {
+	id: string;
+	title: string;
+	currentVersion: number;
 }
 
-export async function publishNote(
-	apiKey: string,
-	markdown: string,
+function parseDocument(json: unknown): DocumentDto {
+	const value = (json as { document?: unknown })?.document;
+	if (!value || typeof value !== "object") throw new Error("OmniKross вернул некорректный документ.");
+	const document = value as Record<string, unknown>;
+	if (
+		typeof document.id !== "string" ||
+		typeof document.title !== "string" ||
+		typeof document.currentVersion !== "number"
+	) {
+		throw new Error("OmniKross вернул документ без id, title или currentVersion.");
+	}
+	return {
+		id: document.id,
+		title: document.title,
+		currentVersion: document.currentVersion,
+	};
+}
+
+export async function publishDocument(
+	settings: OmniKrossSettings,
 	title: string,
-	slug?: string,
+	markdown: string,
 	documentId?: string,
-	renderTitle?: boolean,
-	settings?: PagePublishSettings
+	idempotencyKey?: string
 ): Promise<PublishResponse> {
-	const body: Record<string, unknown> = { markdown, title };
-	// documentId is the authoritative identifier for updates; the server resolves
-	// the document's current slug/namespace from it. slug is still sent for the
-	// first publish and as a fallback for notes published before documentId existed.
-	if (documentId) {
-		body.documentId = documentId;
-	}
-	if (slug) {
-		body.slug = slug;
-	}
-	// Opt-in dedicated page-title header (non-Automatic title modes).
-	if (renderTitle) {
-		body.renderTitle = true;
-	}
-	// Page settings rider (theme/hideBranding). Omitted entirely when the note
-	// and vault defaults specify nothing, so the server preserves the page's
-	// existing settings. Anything it can't honor comes back in `warnings`.
-	if (settings && Object.keys(settings).length > 0) {
-		body.settings = settings;
-	}
-
-	const { status, json, headers: responseHeaders } = await apiRequest({
-		url: `${BASE_URL}/cli/publish`,
+	const updating = !!documentId;
+	const path = updating
+		? `/api/documents/${encodeURIComponent(documentId)}/versions`
+		: "/api/documents";
+	const { status, json } = await apiRequest(settings, path, {
 		method: "POST",
 		contentType: "application/json",
-		body: JSON.stringify(body),
-		headers: headers(apiKey),
+		body: JSON.stringify({ title, markdown }),
+		headers: !updating && idempotencyKey ? { "Idempotency-Key": idempotencyKey } : {},
 	});
-
-	assertNotRateLimited(status, responseHeaders, "Publishing");
-	assertOk(status, json, "Publish");
-	return json as PublishResponse;
+	const document = parseDocument(json);
+	return {
+		documentId: document.id,
+		title: document.title,
+		url: documentUrl(settings, document.id),
+		version: document.currentVersion,
+		created: !updating && status === 201,
+		unchanged: updating
+			? status === 200 && (json as { unchanged?: unknown })?.unchanged === true
+			: (json as { reused?: unknown })?.reused === true,
+	};
 }
 
-export async function listDocuments(apiKey: string): Promise<DocumentListResponse> {
-	const { status, json } = await apiRequest({
-		url: `${BASE_URL}/cli/documents`,
-		method: "POST",
-		headers: headers(apiKey),
-	});
-
-	assertOk(status, json, "List documents");
-	return json as DocumentListResponse;
-}
-
-export async function deleteDocument(apiKey: string, slug: string, documentId?: string): Promise<DeleteResponse> {
-	// documentId is authoritative and works for namespaced docs too; the slug-only path on the
-	// server can't find namespaced pages and would 404. slug is still sent as a fallback.
-	const body: Record<string, string> = { slug };
-	if (documentId) {
-		body.documentId = documentId;
+export async function listDocuments(settings: OmniKrossSettings): Promise<DocumentListResponse> {
+	const { json } = await apiRequest(settings, "/api/documents", { method: "GET" });
+	const raw = (json as { documents?: unknown })?.documents;
+	if (!Array.isArray(raw)) throw new Error("OmniKross вернул некорректный список документов.");
+	const documents: DocumentListItem[] = [];
+	for (const item of raw) {
+		if (!item || typeof item !== "object") continue;
+		const value = item as Record<string, unknown>;
+		if (typeof value.id !== "string" || typeof value.title !== "string") continue;
+		documents.push({
+			id: value.id,
+			title: value.title,
+			status: typeof value.status === "string" ? value.status : "draft",
+			currentVersion: typeof value.currentVersion === "number" ? value.currentVersion : 1,
+			updatedAt: typeof value.updatedAt === "string" ? value.updatedAt : "",
+			url: documentUrl(settings, value.id),
+		});
 	}
-	const { status, json } = await apiRequest({
-		url: `${BASE_URL}/cli/documents/remove`,
-		method: "POST",
-		contentType: "application/json",
-		body: JSON.stringify(body),
-		headers: headers(apiKey),
-	});
-
-	assertOk(status, json, "Delete");
-	return json as DeleteResponse;
-}
-
-export async function claimDocument(
-	apiKey: string,
-	slug: string,
-	editToken: string
-): Promise<ClaimResponse> {
-	const { status, json } = await apiRequest({
-		url: `${BASE_URL}/cli/claim`,
-		method: "POST",
-		contentType: "application/json",
-		body: JSON.stringify({ slug, editToken }),
-		headers: headers(apiKey),
-	});
-
-	assertOk(status, json, "Claim");
-	return json as ClaimResponse;
-}
-
-/**
- * Identify a document for the settings API.
- *
- * A `documentId` is authoritative and resolves flat and namespaced documents
- * alike. A bare `slug` is resolved FLAT-ONLY by the server, so a note with no
- * stored documentId (published before that field existed, or restored by the
- * frontmatter reconciler) that now lives under an @username namespace needs
- * `namespaced: true` or it 404s.
- */
-export interface SettingsTarget {
-	documentId?: string;
-	slug: string;
-	namespaced?: boolean;
-}
-
-function settingsUrl(target: SettingsTarget): string {
-	const query = target.documentId
-		? `documentId=${encodeURIComponent(target.documentId)}`
-		: `slug=${encodeURIComponent(target.slug)}${target.namespaced ? "&namespaced=true" : ""}`;
-	return `${BASE_URL}/cli/settings?${query}`;
-}
-
-/**
- * GET is NOT rate-limited, so it is the right place to discover whether a
- * slug-only note is namespaced: on a 404 we simply ask again under the
- * namespace. The resolved answer comes back in the view (`username`), and
- * callers pass it to updatePageSettings so the PATCH — which IS rate-limited,
- * and charged even when it 404s — always goes straight to the right URL. Never
- * probe on the metered endpoint: a blind retry there would burn two of a free
- * account's ten hourly writes on a single failed save.
- */
-export async function getPageSettings(
-	apiKey: string,
-	target: SettingsTarget
-): Promise<PageSettingsView> {
-	let { status, json } = await apiRequest({
-		url: settingsUrl(target),
-		method: "GET",
-		headers: headers(apiKey),
-	});
-
-	if (status === 404 && !target.documentId && !target.namespaced) {
-		({ status, json } = await apiRequest({
-			url: settingsUrl({ ...target, namespaced: true }),
-			method: "GET",
-			headers: headers(apiKey),
-		}));
-	}
-
-	assertOk(status, json, "Page settings");
-	return json as PageSettingsView;
-}
-
-/**
- * Exactly one request, always. Pass `namespaced` (from a prior GET's `username`
- * — see settingsTargetFor) when the note has no documentId; there is no retry
- * here by design, because every attempt is charged to the settings bucket.
- */
-export async function updatePageSettings(
-	apiKey: string,
-	target: SettingsTarget,
-	patch: PageSettingsPatch
-): Promise<PageSettingsView> {
-	const { status, json, headers: responseHeaders } = await apiRequest({
-		url: settingsUrl(target),
-		method: "PATCH",
-		contentType: "application/json",
-		body: JSON.stringify(patch),
-		headers: headers(apiKey),
-	});
-
-	// The PATCH spends from an hourly settings rate bucket (10/hour on the free
-	// tier), so render a 429 as what it is instead of a generic failure.
-	assertNotRateLimited(status, responseHeaders, "Settings");
-
-	assertOk(status, json, "Page settings");
-	return json as PageSettingsView;
-}
-
-export async function trialPublish(
-	deviceFingerprint: string,
-	markdown: string,
-	title: string,
-	slug?: string,
-	editToken?: string,
-	renderTitle?: boolean
-): Promise<PublishResponse> {
-	const body: Record<string, string | boolean> = { markdown, title };
-	if (slug) body.slug = slug;
-	if (editToken) body.editToken = editToken;
-	if (renderTitle) body.renderTitle = true;
-
-	const { status, json, headers: responseHeaders } = await apiRequest({
-		url: `${BASE_URL}/trial/publish`,
-		method: "POST",
-		contentType: "application/json",
-		body: JSON.stringify(body),
-		headers: {
-			"User-Agent": userAgent,
-			"X-Device-Fingerprint": deviceFingerprint,
-		},
-	});
-
-	assertNotRateLimited(status, responseHeaders, "Publishing");
-	assertOk(status, json, "Publish");
-	return json as PublishResponse;
-}
-
-export async function trialDeleteDocument(
-	slug: string,
-	editToken: string,
-	deviceFingerprint: string
-): Promise<DeleteResponse> {
-	const { status, json } = await apiRequest({
-		url: `${BASE_URL}/trial/documents/delete`,
-		method: "POST",
-		contentType: "application/json",
-		body: JSON.stringify({ slug, editToken }),
-		headers: {
-			"User-Agent": userAgent,
-			"X-Device-Fingerprint": deviceFingerprint,
-		},
-	});
-
-	assertOk(status, json, "Delete");
-	return json as DeleteResponse;
-}
-
-export async function getPortalUrl(apiKey: string): Promise<string> {
-	// Must hit www directly: the apex domain (jotbird.com) 301-redirects to www, and a 301
-	// downgrades this POST to a GET (only 307/308 preserve the method), which the route
-	// rejects with 405. Browser-opened GET links elsewhere tolerate the redirect; this
-	// programmatic POST does not.
-	const baseUrl = "https://www.jotbird.com";
-	const { status, json } = await apiRequest({
-		url: `${baseUrl}/api/stripe/portal-key`,
-		method: "POST",
-		contentType: "application/json",
-		body: JSON.stringify({ apiKey }),
-		headers: headers(apiKey),
-	});
-
-	assertOk(status, json, "Manage subscription");
-	const resp = json as { url: string };
-	if (!resp.url) {
-		throw new Error("No portal URL returned");
-	}
-	return resp.url;
+	return { documents };
 }
 
 export async function uploadImage(
-	apiKey: string,
+	_apiKey: string,
 	imageData: ArrayBuffer,
-	filename: string,
+	_filename: string,
 	mimeType: string
 ): Promise<ImageUploadResponse> {
-	// Build multipart form data manually since Obsidian's requestUrl
-	// doesn't support FormData directly
-	const boundary = "----JotBirdUpload" + Date.now().toString(36);
-	const encoder = new TextEncoder();
-
-	const preamble = encoder.encode(
-		`--${boundary}\r\n` +
-			`Content-Disposition: form-data; name="file"; filename="${filename}"\r\n` +
-			`Content-Type: ${mimeType}\r\n\r\n`
-	);
-	const epilogue = encoder.encode(`\r\n--${boundary}--\r\n`);
-
-	const body = new Uint8Array(preamble.length + imageData.byteLength + epilogue.length);
-	body.set(preamble, 0);
-	body.set(new Uint8Array(imageData), preamble.length);
-	body.set(epilogue, preamble.length + imageData.byteLength);
-
-	const { status, json } = await apiRequest({
-		url: IMAGE_UPLOAD_URL,
-		method: "POST",
-		headers: {
-			...headers(apiKey),
-			"Content-Type": `multipart/form-data; boundary=${boundary}`,
-		},
-		body: body.buffer,
-	});
-
-	assertOk(status, json, "Image upload");
-	return json as ImageUploadResponse;
+	if (!new Set(["image/png", "image/jpeg", "image/gif", "image/webp"]).has(mimeType)) {
+		throw new Error("Поддерживаются только PNG, JPEG, GIF и WebP.");
+	}
+	const bytes = new Uint8Array(imageData);
+	let binary = "";
+	for (let offset = 0; offset < bytes.length; offset += 0x8000) {
+		binary += String.fromCharCode(...bytes.subarray(offset, offset + 0x8000));
+	}
+	return { url: `data:${mimeType};base64,${btoa(binary)}` };
 }

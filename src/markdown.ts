@@ -80,9 +80,8 @@ function isInsideCode(offset: number, regions: Array<{ start: number; end: numbe
 }
 
 /**
- * Find all local image references in markdown and upload them.
+ * Find local images and replace their references with data URLs.
  * Handles both wiki-style ![[image.png]] and standard ![alt](path) syntax.
- * Returns the markdown with local paths replaced by uploaded URLs.
  * Skips image references inside fenced code blocks and inline code.
  */
 async function processImages(
@@ -93,19 +92,10 @@ async function processImages(
 	onImageFailure?: (fileName: string) => void,
 	resolveLink?: LinkResolver
 ): Promise<string> {
-	// ⚠️ MIRROR of the server's ALLOWED_IMAGE_TYPES (workers/jotbird-share/src/handlers/images.ts),
-	// which accepts png/jpeg/gif/webp and NOTHING else — it also sniffs magic bytes, so the type
-	// can't be talked around. SVG used to be listed here and is deliberately absent server-side
-	// (it can carry active content, and the web app excludes it for the same reason). The mismatch
-	// was invisible and total: every .svg embed resolved, uploaded, got a 400, threw, was swallowed
-	// as "couldn't upload", and shipped its RAW syntax to the published page. Adding a format here
-	// without adding it there recreates exactly that.
+	// Only raster formats are embedded; keep this list aligned with uploadImage.
+	// SVG is deliberately excluded because it can carry active content.
 	const imageExtensions = /\.(png|jpe?g|gif|webp)$/i;
-	// Formats that are unmistakably IMAGES but that the server will not accept. They have to be
-	// told apart from a plain `![[some-note]]` embed: a note embed is not an image and must pass
-	// through quietly, whereas an unsupported image is a picture the user expects to see on the
-	// page — skipping it without a word is how a `.svg` reached a published page as the literal
-	// text "!logo.svg" with nothing to explain it.
+	// Distinguish unsupported images from note embeds so failures are reported.
 	const unsupportedImageExtensions = /\.(svg|bmp|avif|heic|heif|tiff?|ico)$/i;
 	const codeRegions = buildCodeRegions(md);
 
@@ -284,9 +274,9 @@ function getMimeType(ext: string): string | null {
 }
 
 /**
- * Process markdown content for publishing.
+ * Prepare Markdown for OmniKross.
  * Strips frontmatter, converts wiki links, strips comments,
- * optionally strips tags, and uploads local images.
+ * optionally strips tags, and embeds local images.
  */
 export async function processMarkdown(
 	content: string,
@@ -340,23 +330,19 @@ export function extractTitle(content: string, file: TFile): string {
 export type TitleMode = "auto" | "filename" | "h1";
 
 export interface ResolvedTitle {
-	/** The title string to publish (used for <title>/OG and, when renderTitle, the page header). */
 	title: string;
-	/** When true, the server renders a dedicated page-title header from `title`. */
-	renderTitle: boolean;
-	/** The (possibly adjusted) processed markdown body to publish. */
 	markdown: string;
 }
 
 /**
- * Resolve the published title and adjust the body per the user's title mode.
+ * Resolve the document title and adjust its Markdown body.
  * `markdown` is the already-processed body; `content` is the raw note.
  *
- * - "auto": historical behavior — inject `# <title>` as a body heading only when the
- *   body has none. No dedicated header (renderTitle = false). Output is unchanged.
- * - "filename": render the filename as a dedicated page title; body left untouched.
- * - "h1": render the body's first H1 as the page title and remove it from the body so
- *   it isn't shown twice; falls back to the filename when the body has no H1.
+ * - "auto": use the frontmatter title or first H1, falling back to the filename;
+ *   inject `# <title>` when the body does not start with an H1.
+ * - "filename": use the filename as the document title and leave the body untouched.
+ * - "h1": use the first H1 as the document title and remove it from the body;
+ *   fall back to the filename when the body has no H1.
  */
 export function applyTitleMode(
 	mode: TitleMode,
@@ -365,7 +351,7 @@ export function applyTitleMode(
 	file: TFile
 ): ResolvedTitle {
 	if (mode === "filename") {
-		return { title: file.basename, renderTitle: true, markdown };
+		return { title: file.basename, markdown };
 	}
 
 	if (mode === "h1") {
@@ -373,17 +359,16 @@ export function applyTitleMode(
 		if (h1Match) {
 			// Remove the matched H1 line (and a trailing blank line) so it isn't duplicated.
 			const body = markdown.replace(/^#\s+.+$\r?\n?/m, "").replace(/^\r?\n/, "");
-			return { title: h1Match[1].trim(), renderTitle: true, markdown: body };
+			return { title: h1Match[1].trim(), markdown: body };
 		}
 		// No H1 in the body — fall back to the filename.
-		return { title: file.basename, renderTitle: true, markdown };
+		return { title: file.basename, markdown };
 	}
 
-	// "auto" (default): preserve historical behavior exactly.
 	const title = extractTitle(content, file);
 	let body = markdown;
 	if (!/^# /.test(body)) {
 		body = `# ${title}\n\n${body}`;
 	}
-	return { title, renderTitle: false, markdown: body };
+	return { title, markdown: body };
 }

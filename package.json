@@ -1,7 +1,7 @@
 {
-	"name": "obsidian-jotbird",
-	"version": "0.5.4",
-	"description": "Publish Obsidian notes to JotBird",
+	"name": "omnikross-adapter",
+	"version": "0.1.0",
+	"description": "Send Obsidian notes to OmniKross as versioned documents",
 	"main": "main.js",
 	"scripts": {
 		"dev": "node esbuild.config.mjs",
@@ -11,7 +11,7 @@
 		"lint": "eslint src/"
 	},
 	"keywords": [],
-	"author": "JotBird",
+	"author": "OmniKross",
 	"license": "MIT",
 	"devDependencies": {
 		"@types/node": "^22.0.0",

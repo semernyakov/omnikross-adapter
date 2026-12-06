@@ -208,11 +208,11 @@ describe("image processing", () => {
 
 		const vault = makeVault([imageFile]);
 		vault.readBinary = vi.fn().mockResolvedValue(new ArrayBuffer(8));
-		mockUploadImage.mockResolvedValue({ url: "https://share.jotbird.com/images/abc.png" });
+		mockUploadImage.mockResolvedValue({ url: "https://cdn.omnikross.test/images/abc.png" });
 
 		const input = "Here is an image ![[photo.png]]";
 		const result = await processMarkdown(input, vault, "key", false);
-		expect(result).toBe("Here is an image ![](https://share.jotbird.com/images/abc.png)");
+		expect(result).toBe("Here is an image ![](https://cdn.omnikross.test/images/abc.png)");
 		expect(mockUploadImage).toHaveBeenCalledWith("key", expect.any(ArrayBuffer), "photo.png", "image/png");
 	});
 
@@ -225,11 +225,11 @@ describe("image processing", () => {
 
 		const vault = makeVault([imageFile]);
 		vault.readBinary = vi.fn().mockResolvedValue(new ArrayBuffer(8));
-		mockUploadImage.mockResolvedValue({ url: "https://share.jotbird.com/images/def.jpg" });
+		mockUploadImage.mockResolvedValue({ url: "https://cdn.omnikross.test/images/def.jpg" });
 
 		const input = "![[img.jpg|my alt text]]";
 		const result = await processMarkdown(input, vault, "key", false);
-		expect(result).toBe("![](https://share.jotbird.com/images/def.jpg)");
+		expect(result).toBe("![](https://cdn.omnikross.test/images/def.jpg)");
 	});
 
 	it("uploads standard-markdown images whose path is percent-encoded (spaces -> %20)", async () => {
@@ -246,12 +246,12 @@ describe("image processing", () => {
 
 		const vault = makeVault([imageFile]);
 		vault.readBinary = vi.fn().mockResolvedValue(new ArrayBuffer(8));
-		mockUploadImage.mockResolvedValue({ url: "https://share.jotbird.com/images/enc.png" });
+		mockUploadImage.mockResolvedValue({ url: "https://cdn.omnikross.test/images/enc.png" });
 
 		const input = "![](assets/Pasted%20image%2020260706.png)";
 		const result = await processMarkdown(input, vault, "key", false);
 		expect(mockUploadImage).toHaveBeenCalledWith("key", expect.any(ArrayBuffer), "Pasted image 20260706.png", "image/png");
-		expect(result).toBe("![](https://share.jotbird.com/images/enc.png)");
+		expect(result).toBe("![](https://cdn.omnikross.test/images/enc.png)");
 	});
 
 	it("uploads standard markdown local images and rewrites paths", async () => {
@@ -263,11 +263,11 @@ describe("image processing", () => {
 
 		const vault = makeVault([imageFile]);
 		vault.readBinary = vi.fn().mockResolvedValue(new ArrayBuffer(8));
-		mockUploadImage.mockResolvedValue({ url: "https://share.jotbird.com/images/xyz.png" });
+		mockUploadImage.mockResolvedValue({ url: "https://cdn.omnikross.test/images/xyz.png" });
 
 		const input = "![My chart](images/chart.png)";
 		const result = await processMarkdown(input, vault, "key", false);
-		expect(result).toBe("![My chart](https://share.jotbird.com/images/xyz.png)");
+		expect(result).toBe("![My chart](https://cdn.omnikross.test/images/xyz.png)");
 	});
 
 	it("leaves external image URLs unchanged", async () => {
@@ -309,11 +309,8 @@ describe("image processing", () => {
 		expect(result).toBe("!fail.png");
 	});
 
-	it("does NOT attempt to upload an SVG — the server rejects it", async () => {
-		// This test previously asserted SVG uploads SUCCEED, which only passed because the mock
-		// always resolves. The real server's ALLOWED_IMAGE_TYPES has no SVG (it carries active
-		// content; the web app excludes it too), so every .svg embed 400'd, was swallowed as
-		// "couldn't upload", and shipped its raw syntax to the published page.
+	it("does NOT attempt to embed an SVG", async () => {
+		// SVG can carry active content, so the plugin reports it as unsupported.
 		const svgFile = new TFile();
 		svgFile.path = "icon.svg";
 		svgFile.name = "icon.svg";
@@ -335,10 +332,10 @@ describe("image processing", () => {
 
 		const vault = makeVault([gif]);
 		vault.readBinary = vi.fn().mockResolvedValue(new ArrayBuffer(8));
-		mockUploadImage.mockResolvedValue({ url: "https://share.jotbird.com/images/a.gif" });
+		mockUploadImage.mockResolvedValue({ url: "https://cdn.omnikross.test/images/a.gif" });
 
 		const result = await processMarkdown("![[anim.gif]]", vault, "key", false);
-		expect(result).toBe("![](https://share.jotbird.com/images/a.gif)");
+		expect(result).toBe("![](https://cdn.omnikross.test/images/a.gif)");
 		expect(mockUploadImage).toHaveBeenCalledWith("key", expect.any(ArrayBuffer), "anim.gif", "image/gif");
 	});
 });
@@ -362,7 +359,7 @@ describe("image path resolution", () => {
 	};
 
 	beforeEach(() => {
-		mockUploadImage.mockResolvedValue({ url: "https://share.jotbird.com/images/x.png" });
+		mockUploadImage.mockResolvedValue({ url: "https://cdn.omnikross.test/images/x.png" });
 	});
 
 	it("resolves a ../ relative path against the note's folder", async () => {
@@ -377,7 +374,7 @@ describe("image path resolution", () => {
 			// and the link resolves to attachments/diagram.png.
 			{ sourcePath: "notes/My Note.md" }
 		);
-		expect(result).toBe("![diagram](https://share.jotbird.com/images/x.png)");
+		expect(result).toBe("![diagram](https://cdn.omnikross.test/images/x.png)");
 	});
 
 	it("resolves ../ correctly from a DEEPER folder (no false match)", () => {
@@ -399,7 +396,7 @@ describe("image path resolution", () => {
 			false,
 			{ sourcePath: "My Note.md" }
 		);
-		expect(result).toBe("![d](https://share.jotbird.com/images/x.png)");
+		expect(result).toBe("![d](https://cdn.omnikross.test/images/x.png)");
 	});
 
 	it("resolves a leading-slash path", async () => {
@@ -409,7 +406,7 @@ describe("image path resolution", () => {
 			"key",
 			false
 		);
-		expect(result).toBe("![d](https://share.jotbird.com/images/x.png)");
+		expect(result).toBe("![d](https://cdn.omnikross.test/images/x.png)");
 	});
 
 	it("resolves a path carrying an #anchor", async () => {
@@ -421,7 +418,7 @@ describe("image path resolution", () => {
 			"key",
 			false
 		);
-		expect(result).toBe("![d](https://share.jotbird.com/images/x.png)");
+		expect(result).toBe("![d](https://cdn.omnikross.test/images/x.png)");
 	});
 
 	it("still resolves percent-encoded spaces (the v0.4.13 fix)", async () => {
@@ -433,10 +430,10 @@ describe("image path resolution", () => {
 			"key",
 			false
 		);
-		expect(result).toBe("![](https://share.jotbird.com/images/x.png)");
+		expect(result).toBe("![](https://cdn.omnikross.test/images/x.png)");
 	});
 
-	it("reports every image it could not publish", async () => {
+	it("reports every image it could not embed", async () => {
 		const failed: string[] = [];
 		await processMarkdown(
 			"![[missing.png]]\n\n![a](also-missing.png)",
@@ -584,7 +581,6 @@ describe("applyTitleMode", () => {
 		it("injects '# title' as a heading when the body has none", () => {
 			const file = makeFile("notes/My Note.md", "My Note");
 			const r = applyTitleMode("auto", "Body without heading", "Body without heading", file);
-			expect(r.renderTitle).toBe(false);
 			expect(r.title).toBe("My Note"); // falls back to filename
 			expect(r.markdown).toBe("# My Note\n\nBody without heading");
 		});
@@ -592,7 +588,6 @@ describe("applyTitleMode", () => {
 		it("does not inject when the body already starts with a heading", () => {
 			const file = makeFile("notes/My Note.md", "My Note");
 			const r = applyTitleMode("auto", "# Real Heading\n\nText", "# Real Heading\n\nText", file);
-			expect(r.renderTitle).toBe(false);
 			expect(r.markdown).toBe("# Real Heading\n\nText");
 		});
 
@@ -606,10 +601,9 @@ describe("applyTitleMode", () => {
 	});
 
 	describe("filename", () => {
-		it("uses the filename and renders a dedicated header; body untouched", () => {
+		it("uses the filename and leaves the body untouched", () => {
 			const file = makeFile("notes/Trial for Headings.md", "Trial for Headings");
 			const r = applyTitleMode("filename", "# Heading 1\n\nText", "# Heading 1\n\nText", file);
-			expect(r.renderTitle).toBe(true);
 			expect(r.title).toBe("Trial for Headings");
 			expect(r.markdown).toBe("# Heading 1\n\nText"); // body unchanged, not injected
 		});
@@ -619,7 +613,6 @@ describe("applyTitleMode", () => {
 		it("pulls the first H1 as the title and removes it from the body", () => {
 			const file = makeFile("notes/x.md", "x");
 			const r = applyTitleMode("h1", "# Heading 1\n\nText\n\n## Heading 2", "raw", file);
-			expect(r.renderTitle).toBe(true);
 			expect(r.title).toBe("Heading 1");
 			expect(r.markdown).toBe("Text\n\n## Heading 2"); // first H1 removed, no duplicate
 		});
@@ -627,7 +620,6 @@ describe("applyTitleMode", () => {
 		it("falls back to the filename when the body has no H1", () => {
 			const file = makeFile("notes/Fallback Name.md", "Fallback Name");
 			const r = applyTitleMode("h1", "Just text, no heading", "raw", file);
-			expect(r.renderTitle).toBe(true);
 			expect(r.title).toBe("Fallback Name");
 			expect(r.markdown).toBe("Just text, no heading");
 		});
@@ -657,7 +649,7 @@ describe("resolveLink (Obsidian's resolver)", () => {
 
   beforeEach(() => {
     mockUploadImage.mockReset();
-    mockUploadImage.mockResolvedValue({ url: "https://share.jotbird.com/images/r.png" });
+    mockUploadImage.mockResolvedValue({ url: "https://cdn.omnikross.test/images/r.png" });
   });
 
   it("uses the resolver and uploads what IT returns", async () => {
@@ -674,7 +666,7 @@ describe("resolveLink (Obsidian's resolver)", () => {
     });
 
     expect(resolveLink).toHaveBeenCalledWith("whatever.png", "notes/My Note.md");
-    expect(out).toBe("![](https://share.jotbird.com/images/r.png)");
+    expect(out).toBe("![](https://cdn.omnikross.test/images/r.png)");
     expect(mockUploadImage).toHaveBeenCalledWith("key", expect.any(ArrayBuffer), "actual.png", "image/png");
   });
 
@@ -690,7 +682,7 @@ describe("resolveLink (Obsidian's resolver)", () => {
       vault, "key", false,
       { sourcePath: "notes/My Note.md", resolveLink }
     );
-    expect(out).toContain("https://share.jotbird.com/images/r.png");
+    expect(out).toContain("https://cdn.omnikross.test/images/r.png");
   });
 
   it("falls back to the vault scan when the resolver finds nothing", async () => {
@@ -705,7 +697,7 @@ describe("resolveLink (Obsidian's resolver)", () => {
       resolveLink,
     });
     expect(resolveLink).toHaveBeenCalled();
-    expect(out).toBe("![](https://share.jotbird.com/images/r.png)");
+    expect(out).toBe("![](https://cdn.omnikross.test/images/r.png)");
   });
 
   it("still reports a failure when NEITHER the resolver nor the scan finds it", async () => {

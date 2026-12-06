@@ -1,10 +1,10 @@
 {
-	"id": "jotbird",
-	"name": "JotBird",
-	"version": "0.5.4",
+	"id": "omnikross",
+	"name": "OmniKross",
+	"version": "0.1.0",
 	"minAppVersion": "1.4.4",
-	"description": "Publish notes as shareable web pages with one click. No account required.",
-	"author": "JotBird",
-	"authorUrl": "https://jotbird.com",
+	"description": "Send Obsidian notes to OmniKross and update them as immutable document versions.",
+	"author": "OmniKross",
+	"authorUrl": "https://omnikross.ru",
 	"isDesktopOnly": false
 }

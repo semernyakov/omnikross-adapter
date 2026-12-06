@@ -1,82 +1,43 @@
-.jotbird-doc-list-modal {
+.omnikross-doc-list-modal {
 	max-width: 600px;
 }
 
-.jotbird-doc-list-empty {
+.omnikross-doc-list-empty {
 	color: var(--text-muted);
 	font-style: italic;
 }
 
-.jotbird-doc-list {
+.omnikross-doc-list {
 	display: flex;
 	flex-direction: column;
 	gap: 12px;
 	margin-top: 12px;
 }
 
-.jotbird-doc-item {
+.omnikross-doc-item {
 	padding: 8px 12px;
 	border-radius: 6px;
 	background: var(--background-secondary);
 }
 
-.jotbird-doc-title-row {
+.omnikross-doc-title-row {
 	display: flex;
 	justify-content: space-between;
 	align-items: center;
 	margin-bottom: 4px;
 }
 
-.jotbird-doc-title {
+.omnikross-doc-title {
 	font-weight: 600;
 }
 
-.jotbird-doc-date {
+.omnikross-doc-date {
 	color: var(--text-muted);
 	font-size: var(--font-smallest);
 }
 
-.jotbird-doc-url {
+.omnikross-doc-url {
 	font-size: var(--font-smallest);
 	color: var(--text-accent);
-}
-
-.jotbird-icons {
-	display: flex;
-}
-
-.jotbird-icons > span {
-	display: flex;
-	margin-left: 6px;
-	cursor: pointer;
-}
-
-.jotbird-api-key-input {
-	width: 300px;
-}
-
-.jotbird-page-settings-modal {
-	max-width: 480px;
-}
-
-.jotbird-page-settings-loading {
-	color: var(--text-muted);
-	font-style: italic;
-}
-
-.jotbird-page-settings-url {
-	display: flex;
-	flex-direction: column;
-	gap: 2px;
-	margin-top: 0;
-}
-
-.jotbird-page-settings-title {
-	font-weight: 600;
-}
-
-.jotbird-page-settings-url a {
-	color: var(--text-muted);
-	font-size: var(--font-ui-smaller);
 	word-break: break-all;
 }
